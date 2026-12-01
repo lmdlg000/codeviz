@@ -77,6 +77,7 @@ const EXCEPTION_TYPES: ReadonlySet<string> = new Set([
   'domain_error',
   'overflow_error',
   'underflow_error',
+  'bad_cast',
 ]);
 
 class SimError extends Error {
@@ -2312,7 +2313,18 @@ class Interpreter {
     const value = this.createStructValue(name, undefined);
     const ctor = this.findMethodIn(name, name, args);
     if (ctor) this.callFunction(ctor, args, line, value);
+    else this.runImplicitBaseCtors(name, value, line);
     return value;
+  }
+
+  /** 派生类没有写构造函数时，C++ 会隐式调用基类的默认构造函数 */
+  private runImplicitBaseCtors(className: string, thisValue: StructValue, line: number): void {
+    for (const base of this.parents.get(className) ?? []) {
+      const baseName = lastSegment(base);
+      const baseCtor = this.findMethodIn(baseName, baseName, []);
+      if (baseCtor) this.callFunction(baseCtor, [], line, thisValue);
+      else this.runImplicitBaseCtors(baseName, thisValue, line);
+    }
   }
 
   /**
@@ -2594,6 +2606,7 @@ class Interpreter {
         return this.evalMember(expr);
       case 'cast': {
         const value = this.evalExpr(expr.expr);
+        if (expr.castKind === 'dynamic_cast') return this.evalDynamicCast(expr.typeText, value, expr.line);
         if (isPointerType(expr.typeText)) {
           if (value.t === 'int' && value.v === 0) return nullValue();
           return value;
@@ -3385,6 +3398,32 @@ class Interpreter {
     return voidValue();
   }
 
+  /**
+   * dynamic_cast<T*>(p)：类型不符返回空指针；dynamic_cast<T&>(obj)：类型不符抛 bad_cast。
+   * static_cast 仍是不检查的强制转换，语义区别就在这里。
+   */
+  private evalDynamicCast(typeText: string, value: RValue, line: number): RValue {
+    const target = lastSegment(baseTypeName(typeText.replace(/[&*]/g, '').trim()));
+    const byReference = typeText.includes('&');
+    const object =
+      value.t === 'pointer'
+        ? value.array
+          ? value.array.elems[value.offset]
+          : value.target?.get()
+        : value;
+    const matched =
+      object?.t === 'struct' &&
+      (object.typeName === target || this.classChain(object.typeName).includes(target));
+    if (matched) return value;
+    if (byReference) {
+      const error = this.createStructValue('bad_cast', undefined);
+      error.fields.set('message', stringValue('bad dynamic_cast', 'std::string'));
+      error.fieldTypes.set('message', 'std::string');
+      throw new ThrownException(error, line);
+    }
+    return nullValue();
+  }
+
   /** 标准异常对象：用 message 字段承载 what() 的文字 */
   private makeException(name: string, expr: ExprNode & { kind: 'call' }): RValue {
     const typeName = lastSegment(name);
@@ -4061,10 +4100,16 @@ class Interpreter {
         const fieldType = qualified.object.fieldTypes.get(qualified.key) ?? 'int';
         return qualified.object.fields.get(qualified.key) ?? intValue(0, fieldType);
       }
-      // 类里的 static const 整数常量：Box::W / Vec::kCapacity
       const owner = expr.object.kind === 'ident' ? expr.object.name : lastSegment(exprToText(expr.object));
+      // 类里的 static const 整数常量：Box::W / Vec::kCapacity
       const constant = this.staticConsts.get(owner)?.get(expr.name);
       if (constant !== undefined) return intValue(constant, 'int');
+      // 非常量静态成员（含类外定义）：值挂在全局槽上，按全名或成员名都能取到
+      const staticSlot =
+        this.globalScope.vars.get(exprToText(expr)) ??
+        this.globalScope.vars.get(`${owner}::${expr.name}`) ??
+        this.globalScope.vars.get(expr.name);
+      if (staticSlot) return staticSlot.ref.get();
       throw new SimError(
         `命名空间成员 ${exprToText(expr)} 暂不支持单步执行。常见可用的是 std::endl、类里的 static const 整数常量；其余请试着写成本地变量后用本机的 g++ 验证。`,
         expr.line,

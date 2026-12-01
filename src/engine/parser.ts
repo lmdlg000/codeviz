@@ -2069,7 +2069,14 @@ export class Parser {
           expr = this.parseCommaExpr();
           this.expect(')');
         }
-        return { kind: 'cast', typeText: typeText || 'int', expr, ...this.span(tok) };
+        // 分配后的 cast 仍可接后置访问：static_cast<T*>(p)->f()
+        return this.parsePostfix({
+          kind: 'cast',
+          typeText: typeText || 'int',
+          castKind: tok.text,
+          expr,
+          ...this.span(tok),
+        });
       }
     }
 

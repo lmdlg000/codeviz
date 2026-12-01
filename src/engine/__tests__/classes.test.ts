@@ -558,3 +558,78 @@ int main() {
     expect(r.steps.at(-1)?.description).toContain('exit');
   });
 });
+
+describe('simulate：静态成员与动态类型转换', () => {
+  const POLY_CODE = `#include <iostream>
+#include <typeinfo>
+using namespace std;
+class Character {
+public:
+  static int total_count;
+  Character() { total_count++; }
+  virtual ~Character() { cout << "C-" << endl; }
+  virtual void attack() { cout << "base" << endl; }
+};
+int Character::total_count = 0;
+class Warrior : public Character {
+public:
+  virtual ~Warrior() { cout << "W-" << endl; }
+  void attack() override { cout << "warrior" << endl; }
+  virtual void ultimate() { cout << "w-ult" << endl; }
+};
+class SwordMaster : public Warrior {
+public:
+  ~SwordMaster() { cout << "S-" << endl; }
+  void attack() override { cout << "sword" << endl; }
+  void ultimate() override { cout << "s-ult" << endl; }
+};
+class Berserker : public Warrior {
+public:
+  ~Berserker() { cout << "B-" << endl; }
+  void attack() override { cout << "berserk" << endl; }
+};
+int main() {
+  SwordMaster sm;
+  Berserker bs;
+  Character* p1 = &sm;
+  Character* p2 = &bs;
+  p1->attack();
+  p2->attack();
+  static_cast<SwordMaster*>(p1)->ultimate();
+  try {
+    SwordMaster& r = dynamic_cast<SwordMaster&>(*p2);
+    cout << r.attack() << endl;
+  } catch (const bad_cast&) {
+    cout << "bad_cast" << endl;
+  }
+  cout << Character::total_count << endl;
+  return 0;
+}`;
+
+  it('类外定义的静态成员、隐式基类构造与 dynamic_cast 全部按 C++ 语义执行', () => {
+    const r = run(POLY_CODE);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe(
+      'sword\nberserk\ns-ult\nbad_cast\n2\nB-\nW-\nC-\nS-\nW-\nC-\n',
+    );
+  });
+
+  it('dynamic_cast<T*>(p) 失败返回空指针，成功返回原指针', () => {
+    const r = run(`
+#include <iostream>
+using namespace std;
+struct A { virtual ~A() {} };
+struct B : A {};
+struct C : A {};
+int main() {
+  B b;
+  A* p = &b;
+  cout << (dynamic_cast<B*>(p) != nullptr ? "ok" : "no") << " "
+       << (dynamic_cast<C*>(p) == nullptr ? "null" : "bad") << endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('ok null\n');
+  });
+});

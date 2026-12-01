@@ -172,6 +172,7 @@ export interface MemberExpr extends NodePos {
 export interface CastExpr extends NodePos {
   kind: 'cast';
   typeText: string;
+  castKind?: string;
   expr: ExprNode;
 }
 
