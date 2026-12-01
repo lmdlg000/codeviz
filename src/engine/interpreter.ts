@@ -704,6 +704,8 @@ class Interpreter {
   private captureSink: string[] | null = null;
   /** std::left 一经设置就一直有效（与真实 ostream 一致） */
   private streamLeftAlign = false;
+  /** std::boolalpha 让 bool 输出 true / false */
+  private streamBoolAlpha = false;
   /**
    * 表达式产生的临时类对象（函数按值返回 / 类名当构造函数用）。
    * C++ 里它们的生命周期到「完整表达式」结束，这里用语句边界近似：
@@ -4059,7 +4061,15 @@ class Interpreter {
         const fieldType = qualified.object.fieldTypes.get(qualified.key) ?? 'int';
         return qualified.object.fields.get(qualified.key) ?? intValue(0, fieldType);
       }
-      throw new SimError(`命名空间成员 ${exprToText(expr)} 暂不支持单步执行。`, expr.line, 'unsupported');
+      // 类里的 static const 整数常量：Box::W / Vec::kCapacity
+      const owner = expr.object.kind === 'ident' ? expr.object.name : lastSegment(exprToText(expr.object));
+      const constant = this.staticConsts.get(owner)?.get(expr.name);
+      if (constant !== undefined) return intValue(constant, 'int');
+      throw new SimError(
+        `命名空间成员 ${exprToText(expr)} 暂不支持单步执行。常见可用的是 std::endl、类里的 static const 整数常量；其余请试着写成本地变量后用本机的 g++ 验证。`,
+        expr.line,
+        'unsupported',
+      );
     }
     let object = this.evalExpr(expr.object);
     if (expr.op === '->') object = this.derefValue(object, expr.line, expr);
@@ -4383,6 +4393,12 @@ class Interpreter {
         this.streamLeftAlign = true;
         continue;
       }
+      const manipulator =
+        (item.kind === 'member' && item.op === '::' ? item.name : item.kind === 'ident' ? item.name : '');
+      if (manipulator === 'boolalpha' || manipulator === 'noboolalpha') {
+        this.streamBoolAlpha = manipulator === 'boolalpha';
+        continue;
+      }
       if (item.kind === 'call' && /(^|::)setw$/.test(item.name ?? '')) {
         width = item.args[0] ? Math.max(0, asInt(this.evalExpr(item.args[0]))) : 0;
         continue;
@@ -4396,7 +4412,13 @@ class Interpreter {
           continue;
         }
       }
-      appendPadded(this.toText(value));
+      const text =
+        this.streamBoolAlpha && value.t === 'int' && /bool/.test(value.typeText)
+          ? value.v !== 0
+            ? 'true'
+            : 'false'
+          : this.toText(value);
+      appendPadded(text);
     }
     this.printOutput(chunk, expr.line);
     return intValue(0);

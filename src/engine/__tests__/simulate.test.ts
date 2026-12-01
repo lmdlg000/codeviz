@@ -1043,3 +1043,44 @@ int main() {
     expect(r.error?.message).toContain('boom');
   });
 });
+
+describe('simulate：命名空间 / 类限定成员', () => {
+  it('类里的 static const 整数常量可以读到', () => {
+    const r = simulate(`#include <iostream>
+struct Box { static const int W = 3; static const int H = 7; };
+int main() {
+  std::cout << Box::W << " " << Box::H << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('3 7\n');
+  });
+
+  it('std::boolalpha / noboolalpha 控制 bool 输出', () => {
+    const r = simulate(`#include <iostream>
+int main() {
+  bool ok = true;
+  std::cout << ok << " ";
+  std::cout << std::boolalpha << ok << " ";
+  std::cout << std::noboolalpha << ok << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('1 true 1\n');
+  });
+
+  it('确实不支持的命名空间成员给出可操作的提示', () => {
+    const r = simulate(`#include <iostream>
+#include <limits>
+int main() {
+  std::cout << std::numeric_limits<int>::max() << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok).toBe(false);
+    expect(r.error?.message).toContain('static const 整数常量');
+    expect(r.error?.message).toContain('g++');
+  });
+});

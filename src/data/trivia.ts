@@ -267,4 +267,34 @@ int main() {
     catch:
       'C++ 里 goto 不能跳过有初始化器的变量声明（会绕过构造），这是比 C 更严格的约束。',
   },
+  {
+    id: 'namespace-members',
+    title: '命名空间成员：为什么 std:: 后面那截有时读不到',
+    teaser: 'endl 能跑，numeric_limits<int>::max() 却不行 —— 差别在"值写在源码里还是头文件里"。',
+    tone: 'amber',
+    tags: ['命名空间', 'static const', 'std'],
+    language: 'cpp',
+    code: `#include <iostream>
+#include <limits>
+#include <string>
+using namespace std;
+
+struct Box { static const int W = 3; };
+
+int main() {
+  cout << Box::W << endl;                 // 3，实验室已支持
+  cout << boolalpha << true << endl;      // true，实验室已支持
+  // 下面两行实验室会提示「命名空间成员暂不支持单步执行」：
+  // cout << numeric_limits<int>::max() << endl;
+  // cout << (string("abc").find('z') == string::npos) << endl;
+  return 0;
+}`,
+    explain:
+      'A::B 这种写法里的 B 可能是枚举常量、类的 static const 成员、命名空间里的 manipulator，也可能是头文件里的 constexpr 函数或模板。解释器只解析你贴进来的源码，看不到 <limits> / <string> 里那些成员的定义，自然无法把它们当成可执行的一步画出来。',
+    whyNot:
+      'endl、类内 static const 整数、boolalpha / left / setw 这些"值就在源码或简单状态里"的成员已经支持；而 std::numeric_limits<T>::max()、std::string::npos 依赖标准库头文件里的模板实例化与 constexpr 求值，要单步就得把整份标准库塞进教学模型，反而淹没了你真正想看的那几行代码。',
+    local: 'g++ -std=c++17 ns.cpp -o ns && ./ns；把注释里的两行打开再编译，看真实编译器如何从头文件里取到这些常量。',
+    catch:
+      '考试里更常考的是"static const 整数可以在类内给初值，非 static 成员不行"；C++17 起 inline static 才能在类内初始化并直接当常量用。',
+  },
 ];
