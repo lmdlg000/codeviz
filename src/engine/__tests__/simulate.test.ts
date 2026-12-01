@@ -967,3 +967,79 @@ int main() { std::cout << "ok" << std::endl; return 0; }
     expect(result.output).toBe('ok\n');
   });
 });
+
+describe('simulate：try / catch / throw', () => {
+  it('跨函数抛出并按类型捕获，what() 返回消息', () => {
+    const r = simulate(`#include <iostream>
+#include <stdexcept>
+void riskyFunction(int x) {
+  if (x < 0) {
+    throw std::invalid_argument("Negative value not allowed");
+  }
+  std::cout << "Processing " << x << std::endl;
+}
+int main() {
+  try {
+    riskyFunction(-1);
+  } catch (const std::invalid_argument& e) {
+    std::cerr << "Caught an exception: " << e.what() << std::endl;
+  }
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('Caught an exception: Negative value not allowed\n');
+  });
+
+  it('不抛异常时跳过 catch 继续执行', () => {
+    const r = simulate(`#include <iostream>
+#include <stdexcept>
+int main() {
+  try {
+    std::cout << "A" << std::endl;
+  } catch (const std::runtime_error& e) {
+    std::cout << "BAD" << std::endl;
+  }
+  std::cout << "B" << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('A\nB\n');
+  });
+
+  it('catch (const std::exception&) 捕获派生异常，catch (...) 兜底', () => {
+    const r = simulate(`#include <iostream>
+#include <stdexcept>
+int main() {
+  try {
+    throw std::out_of_range("index");
+  } catch (const std::exception& e) {
+    std::cout << "base: " << e.what() << std::endl;
+  }
+  try {
+    throw 42;
+  } catch (const std::runtime_error& e) {
+    std::cout << "BAD" << std::endl;
+  } catch (...) {
+    std::cout << "any" << std::endl;
+  }
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('base: index\nany\n');
+  });
+
+  it('未捕获的异常给出明确错误', () => {
+    const r = simulate(`#include <stdexcept>
+int main() {
+  throw std::runtime_error("boom");
+  return 0;
+}
+`);
+    expect(r.ok).toBe(false);
+    expect(r.error?.message).toContain('未捕获的异常');
+    expect(r.error?.message).toContain('boom');
+  });
+});

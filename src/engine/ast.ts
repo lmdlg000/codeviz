@@ -237,6 +237,8 @@ export type StmtNode =
   | ForStmt
   | RangeForStmt
   | SwitchStmt
+  | ThrowStmt
+  | TryStmt
   | ReturnStmt
   | BreakStmt
   | ContinueStmt
@@ -315,6 +317,24 @@ export interface SwitchStmt extends NodePos {
   kind: 'switch';
   expr: ExprNode;
   cases: SwitchCaseNode[];
+}
+
+export interface ThrowStmt extends NodePos {
+  kind: 'throw';
+  expr?: ExprNode;
+}
+
+export interface CatchClause extends NodePos {
+  /** undefined 表示 catch (...) */
+  typeText?: string;
+  varName?: string;
+  body: BlockStmt;
+}
+
+export interface TryStmt extends NodePos {
+  kind: 'try';
+  body: BlockStmt;
+  catches: CatchClause[];
 }
 
 export interface ReturnStmt extends NodePos {
@@ -568,6 +588,13 @@ export function walkStmt(stmt: StmtNode | undefined, visit: (s: StmtNode) => voi
     case 'switch':
       for (const c of stmt.cases) for (const item of c.statements) walkStmt(item, visit);
       break;
+    case 'throw':
+      walkExpr(stmt.expr, () => undefined);
+      break;
+    case 'try':
+      walkStmt(stmt.body, visit);
+      for (const c of stmt.catches) walkStmt(c.body, visit);
+      break;
     case 'labeled':
       walkStmt(stmt.statement, visit);
       break;
@@ -611,6 +638,8 @@ export function ownExprsOfStmt(stmt: StmtNode): ExprNode[] {
     case 'switch':
       return [stmt.expr];
     case 'return':
+      return stmt.expr ? [stmt.expr] : [];
+    case 'throw':
       return stmt.expr ? [stmt.expr] : [];
     default:
       return [];

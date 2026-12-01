@@ -27,6 +27,7 @@ import type {
   FuncDeclNode,
   LambdaCapture as LambdaCaptureDef,
   ParamNode,
+  TryStmt,
   ProgramNode,
   StmtNode,
 } from './ast';
@@ -65,6 +66,19 @@ import { exprToText, formatNumber, scalarSize, truncateText } from './utils';
 const MAX_CALL_DEPTH = 64;
 const OPS_LIMIT = 200000;
 
+/** 可以用字符串消息构造的标准异常类型 */
+const EXCEPTION_TYPES: ReadonlySet<string> = new Set([
+  'exception',
+  'logic_error',
+  'runtime_error',
+  'invalid_argument',
+  'out_of_range',
+  'length_error',
+  'domain_error',
+  'overflow_error',
+  'underflow_error',
+]);
+
 class SimError extends Error {
   readonly kind: 'runtime' | 'unsupported';
   readonly line: number;
@@ -96,6 +110,18 @@ class OpsLimitError extends Error {
   constructor() {
     super('ops limit');
     this.name = 'OpsLimitError';
+  }
+}
+
+/** throw 出来的异常值：沿 JS 调用栈自然向上传播，直到 try/catch 接住 */
+class ThrownException extends Error {
+  readonly value: RValue;
+  readonly line: number;
+  constructor(value: RValue, line: number) {
+    super('thrown exception');
+    this.name = 'ThrownException';
+    this.value = value;
+    this.line = line;
   }
 }
 
@@ -746,6 +772,12 @@ class Interpreter {
       this.finishEnd(false);
       return this.successResult();
     } catch (error) {
+      if (error instanceof ThrownException) {
+        const message = `未捕获的异常：${formatValue(error.value)}`;
+        this.pushErrorStep(message, error.line, 'runtime');
+        this.finishEnd(true);
+        return this.failureResult({ message, line: error.line, kind: 'runtime' }, true, false);
+      }
       if (error instanceof ExitProcessError) {
         this.emit(
           { event: 'step', description: `调用 ${error.code === 134 ? 'abort' : 'exit'}，程序提前结束`, line: error.line },
@@ -1197,6 +1229,13 @@ class Interpreter {
         return this.execRangeFor(stmt);
       case 'switch':
         return this.execSwitch(stmt);
+      case 'throw': {
+        const value = stmt.expr ? this.evalExpr(stmt.expr) : voidValue();
+        this.emit({ event: 'step', description: `抛出异常 ${formatValue(value)}`, line: stmt.line });
+        throw new ThrownException(value, stmt.line);
+      }
+      case 'try':
+        return this.execTry(stmt);
       case 'return': {
         let value = stmt.expr ? this.evalExpr(stmt.expr) : voidValue();
         // 按值返回类对象时必须「当场」拷贝：等到函数帧退出再拷，
@@ -1530,6 +1569,53 @@ class Interpreter {
       return (charsOf(left) ?? formatValue(left)) === (charsOf(right) ?? formatValue(right));
     }
     return asNumber(left) === asNumber(right);
+  }
+
+  /** try { ... } catch (const T& e) { ... } finally { ... } */
+  private execTry(stmt: TryStmt): Signal {
+    let caught: ThrownException | undefined;
+    try {
+      const signal = this.execStmt(stmt.body);
+      if (signal.kind !== 'normal') return signal;
+    } catch (error) {
+      if (!(error instanceof ThrownException)) throw error;
+      caught = error;
+    }
+
+    if (caught) {
+      const clause = stmt.catches.find(
+        (item) => !item.typeText || this.exceptionMatches(caught!.value, item.typeText),
+      );
+      if (!clause) throw caught;
+      this.emit({
+        event: 'step',
+        description: `捕获异常 ${formatValue(caught.value)}`,
+        line: clause.line,
+      });
+      const scope = new Scope(this.currentScope());
+      const frame = this.currentFrame();
+      frame?.scopes.push(scope);
+      try {
+        if (clause.varName) {
+          this.declare(clause.varName, caught.value, clause.typeText ?? 'std::exception');
+        }
+        const signal = this.execStmt(clause.body);
+        if (signal.kind !== 'normal') return signal;
+      } finally {
+        frame?.scopes.pop();
+        if (frame) this.destroyScope(scope);
+      }
+    }
+
+    return NORMAL;
+  }
+
+  /** catch 按异常类型匹配；std::exception 是所有标准异常的基类 */
+  private exceptionMatches(value: RValue, typeText: string): boolean {
+    const name = lastSegment(baseTypeName(typeText.replace(/[&*]/g, '').trim()));
+    if (name === 'exception') return true;
+    if (value.t !== 'struct') return false;
+    return value.typeName === name || this.classChain(value.typeName).includes(name);
   }
 
   /* ============================== 声明实例化 ============================== */
@@ -2649,7 +2735,7 @@ class Interpreter {
     }
     if (expr.op === '<<') {
       const { base } = flattenBinaryChain(expr, '<<');
-      if (/(^|::)cout$/.test(rootName(base))) return this.execCout(expr);
+      if (/(^|::)(cout|cerr|clog)$/.test(rootName(base))) return this.execCout(expr);
       // ostringstream << x：把内容追加到字符串流变量
       if (expr.left.kind === 'ident' && this.hasSlot(expr.left.name)) {
         const target = this.lookupSlot(expr.left.name, expr.line);
@@ -2922,6 +3008,16 @@ class Interpreter {
       }
       case 'setw':
         return intValue(expr.args[0] ? Math.max(0, asInt(this.evalExpr(expr.args[0]))) : 0);
+      case 'exception':
+      case 'logic_error':
+      case 'runtime_error':
+      case 'invalid_argument':
+      case 'out_of_range':
+      case 'length_error':
+      case 'domain_error':
+      case 'overflow_error':
+      case 'underflow_error':
+        return this.makeException(name, expr);
       case 'left':
         return voidValue();
       case 'putchar': {
@@ -3285,6 +3381,16 @@ class Interpreter {
       });
     array.elems.splice(from, slice.length, ...slice);
     return voidValue();
+  }
+
+  /** 标准异常对象：用 message 字段承载 what() 的文字 */
+  private makeException(name: string, expr: ExprNode & { kind: 'call' }): RValue {
+    const typeName = lastSegment(name);
+    const message = expr.args[0] ? this.toText(this.evalExpr(expr.args[0])) : '';
+    const object = this.createStructValue(typeName, undefined);
+    object.fields.set('message', stringValue(message, 'std::string'));
+    object.fieldTypes.set('message', 'std::string');
+    return object;
   }
 
   /**
@@ -3874,6 +3980,9 @@ class Interpreter {
       if (method === 'end') return this.vectorIterator(object, object.elems.length, expr.line);
     }
     if ((method === 'c_str' || method === 'str') && object.t === 'string') return object;
+    if (method === 'what' && object.t === 'struct' && EXCEPTION_TYPES.has(object.typeName)) {
+      return object.fields.get('message') ?? stringValue('');
+    }
     // `at` 是容器 / 字符串的下标访问；用户类里自己写的 at() 走下面的方法分派
     if (method === 'at' && expr.args[0] && object.t !== 'struct') {
       const index = asInt(this.evalExpr(expr.args[0]));

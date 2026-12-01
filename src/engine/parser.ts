@@ -11,6 +11,7 @@ import type {
   AccessKind,
   BaseSpec,
   BlockStmt,
+  CatchClause,
   ClassDeclNode,
   DeclaratorNode,
   DeclStmt,
@@ -29,6 +30,8 @@ import type {
   StmtNode,
   SwitchCaseNode,
   SwitchStmt,
+  ThrowStmt,
+  TryStmt,
   TypeSpec,
   TypedefNode,
   VarDeclNode,
@@ -1594,6 +1597,10 @@ export class Parser {
         return this.parseFor();
       case 'switch':
         return this.parseSwitch();
+      case 'throw':
+        return this.parseThrow();
+      case 'try':
+        return this.parseTry();
       case 'break': {
         this.advance();
         if (this.peek().kind === 'ident') this.advance();
@@ -1871,6 +1878,40 @@ export class Parser {
     }
     this.expect('}');
     return { kind: 'switch', expr, cases, ...this.span(startTok) };
+  }
+
+  private parseThrow(): ThrowStmt {
+    const startTok = this.advance();
+    let expr: ExprNode | undefined;
+    if (!this.check(';') && !this.check('}') && !this.atEnd()) expr = this.parseCommaExpr();
+    this.expectSemi();
+    return { kind: 'throw', expr, ...this.span(startTok) };
+  }
+
+  private parseTry(): TryStmt {
+    const startTok = this.advance();
+    const body = this.parseBlock();
+    const catches: CatchClause[] = [];
+    while (this.check('catch')) {
+      const catchTok = this.advance();
+      this.expect('(');
+      let typeText: string | undefined;
+      let varName: string | undefined;
+      if (this.check('...')) {
+        this.advance();
+      } else {
+        const spec = this.parseTypePart(this.parseQualifiers());
+        const header = this.parseDeclaratorHeader();
+        typeText = spec ? spec.text : undefined;
+        varName = header.name || undefined;
+      }
+      this.expect(')');
+      catches.push({ typeText, varName, body: this.parseBlock(), ...this.span(catchTok) });
+    }
+    if (this.check('finally')) {
+      throw new ParseError('C++ 没有 finally 块；要把清理代码放在 catch 之后或用手写释放。', 'unexpected-finally');
+    }
+    return { kind: 'try', body, catches, ...this.span(startTok) };
   }
 
   private parseReturn(): StmtNode {

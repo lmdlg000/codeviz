@@ -135,6 +135,20 @@ export const STDLIB_GROUPS: StdlibGroup[] = [
     ],
   },
   {
+    id: 'exceptions',
+    title: '异常',
+    header: '<stdexcept>',
+    lessonId: 'c11-classes',
+    entries: [
+      trace('cerr', 'std::cerr << x;', '标准错误输出，单步执行中与 cout 一样显示在控制台。'),
+      trace('exception', 'std::exception', '标准异常的基类，catch (const std::exception& e) 能捕获所有标准异常。'),
+      trace('invalid_argument', 'std::invalid_argument("msg")', '参数不合法时抛出，what() 返回这条消息。'),
+      trace('out_of_range', 'std::out_of_range("msg")', '下标越界时抛出，what() 返回这条消息。'),
+      trace('runtime_error', 'std::runtime_error("msg")', '运行时错误，what() 返回这条消息。'),
+      trace('what', 'e.what()', '取出异常对象里的说明文字。'),
+    ],
+  },
+  {
     id: 'cpp-io',
     title: 'C++ 输入输出',
     header: '<iostream>',
