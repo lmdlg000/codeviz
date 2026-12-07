@@ -158,17 +158,19 @@ function checkExpression(
       // this 由成员函数调用时注入，这里放行
       return null;
     case 'call': {
-      const name = expr.name;
-      if (!name) {
+      const rawName = expr.name;
+      if (!rawName) {
         return { line: expr.line, message: '这种函数调用形式暂不支持单步执行。' };
       }
+      // max<long long>(...) 的模板实参只是类型说明，查函数时按裸名处理
+      const name = rawName.replace(/<[^<>]*>/g, '');
       // 成员调用：类方法、字符串 / 数组方法都交给解释器判断，找不到时会给出明确报错
       if (expr.callee.kind === 'member' && expr.callee.op !== '::') return null;
       if (UNSUPPORTED_FUNCTIONS.has(name)) {
         return { line: expr.line, message: `函数 ${name}() 暂不支持单步执行（文件 / 内存 / STL 等高级用法）。` };
       }
       if (SUPPORTED_BUILTINS.has(name)) return null;
-      const candidates = registry.functions.get(name);
+      const candidates = registry.functions.get(name) ?? registry.functions.get(rawName);
       if (candidates && candidates.length > 0) {
         for (const candidate of candidates) {
           if (visited.has(candidate)) continue;
@@ -178,13 +180,13 @@ function checkExpression(
         }
         return null;
       }
-      if (registry.methods.has(name)) return null; // 成员函数按对象分派，交给解释器
+      if (registry.methods.has(name) || registry.methods.has(rawName)) return null; // 成员函数按对象分派，交给解释器
       // char(x) / int(x) 这类函数式类型转换
       if (CAST_NAMES.has(name) && expr.args.length === 1) return null;
       // std::string("abc") / string(3, 'a') 这类函数式构造
       if (/^(string|basic_string)$/.test(name)) return null;
       // pair<string, Employee*>("a", p) / vector<int>(3)：模板类型当构造函数
-      const templateBase = /^\s*(?:std::)?([A-Za-z_]\w*)\s*</.exec(name)?.[1];
+      const templateBase = /^\s*(?:std::)?([A-Za-z_]\w*)\s*</.exec(rawName)?.[1];
       if (templateBase) {
         if (CONTAINER_TYPE_NAMES.has(templateBase)) return null;
         if (registry.classes.has(templateBase) || registry.structs.has(templateBase)) return null;

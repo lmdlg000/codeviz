@@ -157,6 +157,8 @@ export const STDLIB_GROUPS: StdlibGroup[] = [
       trace('cout', 'std::cout << x << std::endl;', '链式输出，endl 会换行并刷新缓冲区。'),
       trace('cin', 'std::cin >> x;', '自动按类型解析，不需要格式串；读到输入结束返回 false，可以写 while (cin >> x)。'),
       trace('endl', 'std::endl', '换行符 + flush。'),
+      trace('sync_with_stdio', 'std::ios::sync_with_stdio(false)', '关闭 C / C++ 流同步以加快输入输出；单步执行中不影响读取与输出。'),
+      trace('tie', 'std::cin.tie(nullptr)', '解除 cin 与 cout 的绑定；单步执行中作为无副作用的设置处理。'),
       trace('setw', 'std::setw(8)', '设置下一次输出的最小宽度，需要 <iomanip>；下一次输出后自动清零。'),
       trace('left', 'std::left', '后续输出左对齐；C++ 默认是右对齐。'),
       stat('getline', 'std::getline(std::cin, s)', '读一整行，包含空格。'),

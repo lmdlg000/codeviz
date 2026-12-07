@@ -382,7 +382,8 @@ export function buildDiagnostics(input: DiagnosticInput): Diagnostic[] {
     // 11. 调用了源码中未定义的函数
     const reportedCalls = new Set<string>();
     for (const call of record.calls) {
-      const name = call.callee;
+      // std::max<long long>(...) 这类显式模板实参不是函数名的一部分
+      const name = call.callee.replace(/<[^<>]*>/g, '');
       if (!name || reportedCalls.has(name)) continue;
       // stdlib.ts 是标准库覆盖表的唯一事实来源；别再靠这里的旧名单误报
       if (knownFunctionNames.has(name) || STD_FUNCTION_NAMES.has(name) || STDLIB_ALL_NAMES.has(name)) continue;

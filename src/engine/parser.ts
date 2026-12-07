@@ -325,8 +325,8 @@ export class Parser {
 
   /* ============================== 顶层 ============================== */
 
-  private parseTopLevelItems(): void {
-    while (!this.atEnd()) {
+  private parseTopLevelItems(stopAtBrace = false): void {
+    while (!this.atEnd() && !(stopAtBrace && this.check('}'))) {
       const before = this.pos;
       try {
         this.parseTopLevelOne();
@@ -363,7 +363,7 @@ export class Parser {
       this.advance();
       if (this.check('{')) {
         this.advance();
-        this.parseTopLevelItems();
+        this.parseTopLevelItems(true);
         this.expect('}');
       } else {
         this.skipToSemi();
@@ -451,7 +451,7 @@ export class Parser {
     this.program.namespaces.push(name);
     if (this.check('{')) {
       this.advance();
-      this.parseTopLevelItems();
+      this.parseTopLevelItems(true);
       this.expect('}');
     } else {
       this.skipToSemi();

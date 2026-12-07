@@ -1712,6 +1712,23 @@ class Interpreter {
 
   /** `std::vector<T>` 的运行时表示：一个可增长的数组 */
   private createVectorValue(elemType: string, init: ExprNode | undefined, typeText: string): ArrayValue {
+    // vector<T>(n) / vector<T>(n, value)：先造 n 个默认元素，再按下标写入
+    if (init?.kind === 'call' && /(^|::)vector$/.test(init.name)) {
+      const sizeExpr = init.args[0] ?? {
+        kind: 'null',
+        line: init.line,
+        column: init.column,
+        endLine: init.endLine,
+        endColumn: init.endColumn,
+      };
+      const count = Math.max(0, asInt(this.evalExpr(sizeExpr)));
+      if (count > 10000) throw new SimError('vector 的元素个数超过 10000，教学解释器停止分配。', init.line);
+      const elems: RValue[] = [];
+      for (let i = 0; i < count; i++) {
+        elems.push(init.args[1] ? this.coerceVectorElement(init.args[1], elemType) : this.defaultVectorElement(elemType));
+      }
+      return { t: 'array', elems, dims: [elems.length], elemType, typeText };
+    }
     const items = init && init.kind === 'initlist' ? init.items : [];
     // vector<vector<double>> 的每一行是 vector<double>，行内元素要按内层类型
     // 收窄（否则 double 会被当 int 存，4/7 变成整数除法得 0）
@@ -1724,7 +1741,19 @@ class Interpreter {
     return { t: 'array', elems, dims: [elems.length], elemType, typeText };
   }
 
+  /** vector<T>(n) 的默认元素：结构体要给每个字段建独立对象，不能共用同一个引用 */
+  private defaultVectorElement(elemType: string): RValue {
+    const cls = this.classMap.get(lastSegment(baseTypeName(elemType)));
+    if (cls) return this.createStructValue(cls.name, undefined);
+    if (isPointerType(elemType)) return nullValue();
+    return this.defaultScalar(lastSegment(baseTypeName(elemType)), elemType);
+  }
+
   private coerceVectorElement(expr: ExprNode, elemType: string): RValue {
+    // vector<Choice> 的 push_back({0, 1})：花括号要按元素类型建结构体，
+    // 否则会存成一个 initializer_list 数组，后面 ch.empty_side 就读不到了。
+    const cls = this.classMap.get(lastSegment(baseTypeName(elemType)));
+    if (cls && expr.kind === 'initlist') return this.createStructValue(cls.name, expr);
     const value = this.evalExpr(expr);
     if (isStringType(elemType)) return stringValue(this.toText(value), elemType);
     return coerceValue(value, elemType);
@@ -2976,7 +3005,9 @@ class Interpreter {
     if (callee.kind === 'member' && callee.op !== '::') {
       return this.evalMemberCall(expr, callee);
     }
-    const name = expr.name || (callee.kind === 'ident' ? callee.name : '');
+    const rawName = expr.name || (callee.kind === 'ident' ? callee.name : '');
+    // max<long long>(a, b) 这类显式模板实参只是类型说明，不是函数名的一部分
+    const name = rawName.replace(/<[^<>]*>/g, '');
     // 变量里存的 lambda：auto cmp = [...]; cmp(a, b);
     if (callee.kind === 'ident' && this.hasSlot(callee.name)) {
       const slot = this.lookupSlot(callee.name, expr.line);
@@ -2990,13 +3021,13 @@ class Interpreter {
       return coerceValue(this.evalExpr(expr.args[0]), name);
     }
     // pair<string, Employee*>("Tom", p)：模板实参写明的 pair 构造
-    if (pairTypeOf(name)) {
-      return this.buildPairValue(expr, name);
+    if (pairTypeOf(rawName)) {
+      return this.buildPairValue(expr, rawName);
     }
-    // Point(1, 2) 这种临时对象：类名当构造函数用
-    if (this.classMap.has(lastSegment(name))) {
+    // Point(1, 2) 这种临时对象：类名当构造函数用（模板实例名带 <T> 时要保留）
+    if (this.classMap.has(lastSegment(rawName))) {
       const args = expr.args.map((arg) => this.evalExpr(arg));
-      const temp = this.constructObject(lastSegment(name), args, expr.line);
+      const temp = this.constructObject(lastSegment(rawName), args, expr.line);
       this.registerTemp(temp);
       return temp;
     }
@@ -3021,6 +3052,10 @@ class Interpreter {
         this.printOutput(`${text}\n`, expr.line);
         return intValue(0);
       }
+      case 'sync_with_stdio':
+      case 'tie':
+        // 只影响真实程序的缓冲 / 绑定策略，不改变教学解释器里的输入输出结果
+        return voidValue();
       case 'setw':
         return intValue(expr.args[0] ? Math.max(0, asInt(this.evalExpr(expr.args[0]))) : 0);
       case 'exception':
@@ -3082,6 +3117,11 @@ class Interpreter {
         const a = asNumber(left);
         const b = asNumber(right);
         const result = name === 'max' ? Math.max(a, b) : Math.min(a, b);
+        // max<long long>(...) 的显式模板实参决定结果类型，不能按左操作数的 int 截断
+        const explicitType = /<([^<>]+)>/.exec(rawName)?.[1]?.trim();
+        if (explicitType) {
+          return isFloatType(explicitType) ? floatValue(result, explicitType) : intValue(result, explicitType);
+        }
         if (left.t === 'float' || right.t === 'float') return floatValue(result);
         return intValue(result, left.t === 'int' ? left.typeText : 'int');
       }
@@ -3961,6 +4001,10 @@ class Interpreter {
   }
 
   private evalMemberCall(expr: ExprNode & { kind: 'call' }, callee: ExprNode & { kind: 'member' }): RValue {
+    // cin.tie(nullptr)：cin / cout 不是普通变量，这里按流设置处理，不去查找对象
+    if (callee.name === 'tie' && callee.op === '.' && callee.object.kind === 'ident') {
+      if (/(^|::)(cin|cout|cerr|clog)$/.test(callee.object.name)) return voidValue();
+    }
     let object = this.evalExpr(callee.object);
     // p->f() 先解引用，拿到实际对象再做分派
     if (callee.op === '->') object = this.derefValue(object, expr.line, callee);
