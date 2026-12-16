@@ -561,15 +561,7 @@ class Interpreter {
 
     // `T items_[kCapacity]`：维度是静态常量，展开时就能算出真实长度
     this.registerStatics(key, instance.fields);
-    const consts = this.staticConsts.get(key) ?? new Map<string, number>();
-    for (const field of instance.fields) {
-      if (!field.arrayDimTexts || field.arrayDimTexts.length === 0) continue;
-      field.arrayDims = field.arrayDims.map((dim, index) => {
-        if (dim !== null) return dim;
-        const text = field.arrayDimTexts?.[index] ?? '';
-        return consts.get(text) ?? parseConstIntText(text) ?? null;
-      });
-    }
+    this.resolveStaticArrayDims(key, instance.fields);
 
     this.classMap.set(key, instance);
     for (const method of instance.methods) {
@@ -592,6 +584,24 @@ class Interpreter {
       if (value !== undefined) consts.set(field.name, value);
     }
     if (consts.size > 0) this.staticConsts.set(className, consts);
+  }
+
+  /**
+   * `int d[CAP]`：解析期算不出标识符维度，只留下 arrayDimTexts。
+   * 类内 static const 整数在构造对象前已经登记，按它把维度还原成真实长度；
+   * 模板实例与普通类都走这里，避免普通类退化成长度 1 的假数组。
+   */
+  private resolveStaticArrayDims(className: string, fields: FieldDeclNode[]): void {
+    const consts = this.staticConsts.get(className);
+    if (!consts || consts.size === 0) return;
+    for (const field of fields) {
+      if (!field.arrayDimTexts || field.arrayDimTexts.length === 0) continue;
+      field.arrayDims = field.arrayDims.map((dim, index) => {
+        if (dim !== null) return dim;
+        const text = field.arrayDimTexts?.[index] ?? '';
+        return consts.get(text) ?? parseConstIntText(text) ?? null;
+      });
+    }
   }
 
   private bindTemplateArgs(params: string[], argText: string): Map<string, string> {
@@ -728,6 +738,7 @@ class Interpreter {
       }
       if (!this.classMap.has(cls.name)) this.classMap.set(cls.name, cls);
       this.registerStatics(cls.name, cls.fields);
+      this.resolveStaticArrayDims(cls.name, cls.fields);
       const bases = cls.bases.map((base) => lastSegment(base.name)).filter(Boolean);
       if (bases.length > 0) this.parents.set(lastSegment(cls.name), bases);
     }

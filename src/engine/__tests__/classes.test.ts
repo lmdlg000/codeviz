@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeCode, simulate } from '../index';
 import { samples } from '../../data';
+import CIRCULAR_QUEUE from '../../../tests/fixtures/circular-queue.cpp?raw';
 
 const run = (code: string) => simulate(code);
 
@@ -631,5 +632,15 @@ int main() {
 `);
     expect(r.ok, r.error?.message).toBe(true);
     expect(r.output).toBe('ok null\n');
+  });
+
+  it('普通类的 static const 整数常量决定成员数组长度', () => {
+    const analysis = analyzeCode(CIRCULAR_QUEUE, { filename: 'circular-queue.cpp' });
+    expect(analysis.diagnostics).toEqual([]);
+    expect(analysis.functions.every((fn) => fn.interpreterSupported)).toBe(true);
+    const r = run(CIRCULAR_QUEUE);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.error).toBeUndefined();
+    expect(r.output).toBe('10 20 30 40 50 | empty=1\n60 70\n');
   });
 });
