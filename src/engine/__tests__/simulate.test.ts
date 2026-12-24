@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { simulate } from '../index';
+import STATIC_LOCAL from '../../../tests/fixtures/static-local.cpp?raw';
 
 function run(code: string, stdin?: string) {
   return simulate(code, { stdin });
@@ -1082,5 +1083,59 @@ int main() {
     expect(r.ok).toBe(false);
     expect(r.error?.message).toContain('static const 整数常量');
     expect(r.error?.message).toContain('g++');
+  });
+});
+
+describe('simulate：函数内 static 局部变量', () => {
+  it('static 局部变量跨调用保留状态，只初始化一次', () => {
+    const r = simulate(STATIC_LOCAL);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('1 2 3 | 1 3 6 \n');
+  });
+
+  it('不同函数的同名 static 局部变量互不干扰', () => {
+    const r = simulate(`
+#include <iostream>
+int a() { static int x = 0; return ++x; }
+int b() { static int x = 10; return ++x; }
+int main() {
+  std::cout << a() << " " << a() << " " << b() << " " << b() << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('1 2 11 12\n');
+  });
+
+  it('递归函数里的 static 局部变量只有一份', () => {
+    const r = simulate(`
+#include <iostream>
+int f(int n) {
+  static int calls = 0;
+  calls++;
+  if (n <= 0) return calls;
+  return f(n - 1);
+}
+int main() {
+  std::cout << f(3) << " " << f(0) << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('4 5\n');
+  });
+
+  it('函数模板不同实例的 static 局部变量各自独立', () => {
+    const r = simulate(`
+#include <iostream>
+template <typename T>
+int counter(T) { static int n = 0; return ++n; }
+int main() {
+  std::cout << counter(1) << " " << counter(2) << " " << counter(1.5) << std::endl;
+  return 0;
+}
+`);
+    expect(r.ok, r.error?.message).toBe(true);
+    expect(r.output).toBe('1 2 1\n');
   });
 });

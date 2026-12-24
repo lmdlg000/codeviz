@@ -431,6 +431,13 @@ class Interpreter {
   private typeCache = new Map<string, string>();
   /** 静态常量成员：类名 → 名字 → 值（`static const int kCapacity = 8`） */
   private staticConsts = new Map<string, Map<string, number>>();
+  /**
+   * 函数内 static 局部变量：声明位置 → 槽位。
+   * 只在第一次执行到声明时初始化，之后每次进入函数都复用同一个槽位（C++ 语义）。
+   */
+  private staticLocals = new Map<string, Slot>();
+  /** 每个函数 AST 节点一个稳定编号，用于区分函数模板的不同实例 */
+  private fnIds = new Map<FuncDeclNode, number>();
   /** 类名 → 直接基类列表（单继承为主，多继承按声明顺序平铺） */
   private parents = new Map<string, string[]>();
   /** 最近一次「返回引用」的调用交出来的左值，供 `at(v,1) = 9` 这类写法使用 */
@@ -1345,6 +1352,21 @@ class Interpreter {
     }
   }
 
+  /** 函数内 static 变量的跨调用唯一键：所属函数实例 + 声明在源码里的位置 */
+  private staticLocalKey(declarator: { name: string; line: number; column: number }): string {
+    const frame = this.currentFrame();
+    let owner = frame?.name ?? '<global>';
+    if (frame?.fn) {
+      let id = this.fnIds.get(frame.fn);
+      if (id === undefined) {
+        id = this.fnIds.size + 1;
+        this.fnIds.set(frame.fn, id);
+      }
+      owner = `fn#${id}`;
+    }
+    return `${owner}|${declarator.line}:${declarator.column}:${declarator.name}`;
+  }
+
   private execDecl(stmt: StmtNode & { kind: 'decl' }): void {
     const typeSpec = stmt.decl.typeSpec;
     // `Stack<int> stack;` 先把类模板展开成具体类，后面全按普通类处理
@@ -1352,11 +1374,26 @@ class Interpreter {
     for (const declarator of stmt.decl.declarators) {
       if (!declarator.name) continue;
       const typeText = this.declTypeText(typeSpec.text, declarator);
+      const staticKey = typeSpec.isStatic ? this.staticLocalKey(declarator) : '';
+      // static 局部变量只初始化一次：再次执行到声明时把已存在的槽位挂回当前作用域
+      if (staticKey) {
+        const existing = this.staticLocals.get(staticKey);
+        if (existing) {
+          this.currentScope().vars.set(declarator.name, existing);
+          this.emit({
+            event: 'declare',
+            description: `静态变量 ${declarator.name} 沿用上次的值 ${formatValue(existing.value)}`,
+            line: declarator.line,
+          });
+          continue;
+        }
+      }
       // 引用变量（`int& r = a`）不拷贝，直接绑定到初始化式指向的那个对象
       if (declarator.isReference && declarator.init) {
         const target = this.argRef(declarator.init);
         if (target) {
-          this.declareBound(declarator.name, target, typeText, typeSpec.isConst);
+          const slot = this.declareBound(declarator.name, target, typeText, typeSpec.isConst);
+          if (staticKey) this.staticLocals.set(staticKey, slot);
           this.emit({
             event: 'declare',
             description: `声明 ${declarator.name}，引用 ${exprToText(declarator.init)} = ${formatValue(target.get())}`,
@@ -1368,12 +1405,13 @@ class Interpreter {
       const value = this.instantiateDeclarator(declarator, base, typeText);
       // `const BigInt* p` 的 const 修饰的是指向的内容，指针本身仍可改指
       const pointerMutable = declarator.pointerDepth > 0 || declarator.isReference;
-      this.declare(declarator.name, value, typeText, typeSpec.isConst && !pointerMutable);
+      const slot = this.declare(declarator.name, value, typeText, typeSpec.isConst && !pointerMutable);
+      if (staticKey) this.staticLocals.set(staticKey, slot);
       this.emit({
         event: 'declare',
         description: declarator.init
-          ? `声明 ${declarator.name} = ${formatValue(value)}`
-          : `声明 ${declarator.name}`,
+          ? `声明${typeSpec.isStatic ? '静态变量' : ''} ${declarator.name} = ${formatValue(value)}`
+          : `声明${typeSpec.isStatic ? '静态变量' : ''} ${declarator.name}`,
         line: declarator.line,
       });
     }
